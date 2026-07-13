@@ -1120,7 +1120,16 @@ int main (int argc, char **argv)
       else if (is_dad_listeners() &&
 	       (timeout == -1 || timeout > 1000))
 	timeout = 1000;
-      
+
+      /* --conf-poll: with nothing else to wake the loop (no DNS/DHCP traffic,
+	 no inotify event), do_poll() below would otherwise block indefinitely
+	 and poll_dynamic_dirs(), below, would never get a chance to run. Force
+	 a periodic wake-up so it's actually polled every conf_poll_interval
+	 seconds, not just opportunistically when something else wakes us. */
+      if (option_bool(OPT_CONF_POLL) &&
+	  (timeout == -1 || timeout > daemon->conf_poll_interval * 1000))
+	timeout = daemon->conf_poll_interval * 1000;
+
       if (daemon->port != 0)
 	set_dns_listeners();
       
