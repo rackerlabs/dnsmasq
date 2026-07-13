@@ -184,8 +184,11 @@ int main (int argc, char **argv)
 #ifndef HAVE_INOTIFY
   if (daemon->dynamic_dirs)
     die(_("dhcp-hostsdir, dhcp-optsdir and hostsdir are not supported on this platform"), NULL, EC_BADCONF);
+#else
+  if (option_bool(OPT_CONF_POLL) && daemon->conf_poll_interval <= 0)
+    daemon->conf_poll_interval = 1;
 #endif
-  
+
   if (option_bool(OPT_DNSSEC_VALID))
     {
 #ifdef HAVE_DNSSEC
@@ -1248,7 +1251,19 @@ int main (int argc, char **argv)
 	{
 	  if (daemon->port != 0 && !option_bool(OPT_NO_POLL))
 	    poll_resolv(1, 1, now);
-	} 	  
+	}
+
+      /* Poll dynamic-dirs (--hostsdir/--dhcp-hostsdir/--dhcp-optsdir) for changes,
+	 as a fallback for filesystems, eg. NFS, where inotify doesn't fire for
+	 changes made by other clients. Runs alongside inotify, not instead of it. */
+      if (option_bool(OPT_CONF_POLL) &&
+	  (daemon->last_conf_poll == 0 ||
+	   difftime(now, daemon->last_conf_poll) >= (double)daemon->conf_poll_interval ||
+	   difftime(now, daemon->last_conf_poll) < -(double)daemon->conf_poll_interval))
+	{
+	  poll_dynamic_dirs(now);
+	  daemon->last_conf_poll = now;
+	}
 #else
       /* Check for changes to resolv files once per second max. */
       /* Don't go silent for long periods if the clock goes backwards. */

@@ -296,7 +296,8 @@ struct event_desc {
 #define OPT_LEASEQUERY     77
 #define OPT_LOG_ONLY_FAILED  78
 #define OPT_LOG_MALLOC     79
-#define OPT_LAST           80
+#define OPT_CONF_POLL      80
+#define OPT_LAST           81
 
 #define OPTION_BITS (sizeof(unsigned int)*8)
 #define OPTION_SIZE ( (OPT_LAST/OPTION_BITS)+((OPT_LAST%OPTION_BITS)!=0) )
@@ -730,11 +731,13 @@ struct resolvc {
 #define AH_HOSTS    8
 #define AH_DHCP_HST 16
 #define AH_DHCP_OPT 32
+#define AH_POLL_SEEN 64 /* dyndir polling: file seen in this poll pass, see poll_dynamic_dirs() */
 struct hostsfile {
   struct hostsfile *next;
   int flags;
   char *fname;
   unsigned int index; /* matches to cache entries for logging */
+  time_t mtime; /* last-seen mtime, used by dynamic-dir polling */
 };
 
 struct dyndir {
@@ -1308,6 +1311,8 @@ extern struct daemon {
   int dhcpfd, helperfd, pxefd; 
 #ifdef HAVE_INOTIFY
   int inotifyfd;
+  int conf_poll_interval; /* seconds, --conf-poll-interval */
+  time_t last_conf_poll;
 #endif
 #if defined(HAVE_LINUX_NETWORK)
   int netlinkfd, kernel_version;
@@ -1918,6 +1923,7 @@ int detect_loop(char *query, int type);
 void inotify_dnsmasq_init(int errfd);
 int inotify_check(time_t now);
 void set_dynamic_inotify(int flag, int total_size, struct crec **rhash, int revhashsz);
+void poll_dynamic_dirs(time_t now);
 #endif
 
 /* poll.c */

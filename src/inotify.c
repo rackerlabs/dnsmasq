@@ -250,27 +250,27 @@ void set_dynamic_inotify(int flag, int total_size, struct crec **rhash, int revh
 	       /* ignore non-regular files */
 	       if ((ah = dyndir_addhosts(dd, ent->d_name)) &&
 		   stat(ah->fname, &buf) != -1 && S_ISREG(buf.st_mode))
-		 total_size = read_hostsfile(ah->fname, ah->index, total_size, rhash, revhashsz);
+		 {
+		   ah->mtime = buf.st_mtime;
+		   total_size = read_hostsfile(ah->fname, ah->index, total_size, rhash, revhashsz);
+		 }
 	     }
 #ifdef HAVE_DHCP
 	   else if (dd->flags & (AH_DHCP_HST | AH_DHCP_OPT))
 	     {
-	       char *path;
-	       
-	       if ((path = whine_malloc(strlen(dd->dname) + lenfile + 2)))
+	       struct hostsfile *ah;
+
+	       /* Create/seed a tracking record (fname, mtime) here too, so that
+		  poll_dynamic_dirs(), below, doesn't mistake already-loaded
+		  files for new ones on its first pass after start-up. */
+	       if ((ah = dyndir_addhosts(dd, ent->d_name)) &&
+		   stat(ah->fname, &buf) != -1 && S_ISREG(buf.st_mode))
 		 {
-		   strcpy(path, dd->dname);
-		   strcat(path, "/");
-		   strcat(path, ent->d_name);
-		   
-		   /* ignore non-regular files */
-		   if (stat(path, &buf) != -1 && S_ISREG(buf.st_mode))
-		     option_read_dynfile(path, dd->flags);
-		   
-		   free(path);
+		   ah->mtime = buf.st_mtime;
+		   option_read_dynfile(ah->fname, dd->flags);
 		 }
 	     }
-#endif		   
+#endif
 	 }
        
        closedir(dir_stream);
@@ -325,23 +325,36 @@ int inotify_check(time_t now)
 
 			/* Is this is a deletion event? */
 			if (in->mask & IN_DELETE)
-			  my_syslog(LOG_INFO, _("inotify: %s removed"), ah->fname);
-			else 
+			  {
+			    my_syslog(LOG_INFO, _("inotify: %s removed"), ah->fname);
+			    /* Keep mtime tracking (used by --conf-poll) in sync. */
+			    ah->mtime = 0;
+			  }
+			else
 			  my_syslog(LOG_INFO, _("inotify: %s new or modified"), ah->fname);
 
 			if (removed > 0)
 			  my_syslog(LOG_INFO, _("inotify: flushed %u names read from %s"), removed, ah->fname);
-			
+
 			/* (Re-)load hostsfile only if this event isn't triggered by deletion */
 			if (!(in->mask & IN_DELETE))
-			  read_hostsfile(ah->fname, ah->index, 0, NULL, 0);
+			  {
+			    struct stat buf;
+
+			    read_hostsfile(ah->fname, ah->index, 0, NULL, 0);
+
+			    /* Keep mtime tracking (used by --conf-poll) in sync, so that
+			       polling doesn't redundantly reload this file again. */
+			    if (stat(ah->fname, &buf) != -1)
+			      ah->mtime = buf.st_mtime;
+			  }
 #ifdef HAVE_DHCP
-			if (daemon->dhcp || daemon->doing_dhcp6) 
+			if (daemon->dhcp || daemon->doing_dhcp6)
 			  {
 			    /* Propagate the consequences of loading a new dhcp-host */
 			    dhcp_update_configs(daemon->dhcp_conf);
-			    lease_update_from_configs(); 
-			    lease_update_file(now); 
+			    lease_update_from_configs();
+			    lease_update_file(now);
 			    lease_update_dns(1);
 			  }
 #endif
@@ -350,38 +363,155 @@ int inotify_check(time_t now)
 #ifdef HAVE_DHCP
 		else if (!(in->mask & IN_DELETE))
 		  {
-		    char *path;
+		    struct hostsfile *ah;
 
-		    if ((path = whine_malloc(strlen(dd->dname) + in->len + 2)))
+		    if ((ah = dyndir_addhosts(dd, in->name)))
 		      {
-			strcpy(path, dd->dname);
-			strcat(path, "/");
-			strcat(path, in->name);
-			
-			my_syslog(LOG_INFO, _("inotify: %s new or modified"), path);
+			struct stat buf;
 
-			if ((dd->flags & AH_DHCP_HST) && option_read_dynfile(path, AH_DHCP_HST))
+			my_syslog(LOG_INFO, _("inotify: %s new or modified"), ah->fname);
+
+			if ((dd->flags & AH_DHCP_HST) && option_read_dynfile(ah->fname, AH_DHCP_HST))
 			  {
 			    /* Propagate the consequences of loading a new dhcp-host */
 			    dhcp_update_configs(daemon->dhcp_conf);
-			    lease_update_from_configs(); 
-			    lease_update_file(now); 
+			    lease_update_from_configs();
+			    lease_update_file(now);
 			    lease_update_dns(1);
 			  }
-			
+
 			if (dd->flags & AH_DHCP_OPT)
-			  option_read_dynfile(path, AH_DHCP_OPT);
-		    
-			free(path);
+			  option_read_dynfile(ah->fname, AH_DHCP_OPT);
+
+			/* Keep mtime tracking (used by --conf-poll) in sync, so that
+			   polling doesn't redundantly reload this file again. */
+			if (stat(ah->fname, &buf) != -1)
+			  ah->mtime = buf.st_mtime;
 		      }
 		  }
 #endif
-		
+
 	      }
 	}
     }
   
   return hit;
+}
+
+/* Poll dynamic-dirs (--hostsdir/--dhcp-hostsdir/--dhcp-optsdir) for changes,
+   as a fallback for filesystems (eg. NFS) where a local inotify watch never
+   sees changes made by another client. Mirrors the actions inotify_check()
+   takes for these directories above, but driven by stat()ing directory
+   contents each call instead of reading inotify events. Enabled with
+   --conf-poll, called from the main loop at most once every
+   --conf-poll-interval seconds. */
+void poll_dynamic_dirs(time_t now)
+{
+  struct dyndir *dd;
+
+  (void)now;
+
+  for (dd = daemon->dynamic_dirs; dd; dd = dd->next)
+    {
+      DIR *dir_stream;
+      struct dirent *ent;
+      struct hostsfile *ah;
+
+      if (!(dir_stream = opendir(dd->dname)))
+	{
+	  my_syslog(LOG_ERR, _("bad dynamic directory %s: %s"),
+		    dd->dname, strerror(errno));
+	  continue;
+	}
+
+      for (ah = dd->files; ah; ah = ah->next)
+	ah->flags &= ~AH_POLL_SEEN;
+
+      while ((ent = readdir(dir_stream)))
+	{
+	  struct stat buf;
+	  size_t lenfile = strlen(ent->d_name);
+
+	  /* ignore emacs backups and dotfiles, as inotify_check() does above */
+	  if (lenfile == 0 ||
+	      ent->d_name[lenfile - 1] == '~' ||
+	      (ent->d_name[0] == '#' && ent->d_name[lenfile - 1] == '#') ||
+	      ent->d_name[0] == '.')
+	    continue;
+
+	  if (!(ah = dyndir_addhosts(dd, ent->d_name)))
+	    continue;
+
+	  ah->flags |= AH_POLL_SEEN;
+
+	  /* ignore non-regular files */
+	  if (stat(ah->fname, &buf) == -1 || !S_ISREG(buf.st_mode))
+	    continue;
+
+	  /* unchanged since last time we looked? */
+	  if (ah->mtime != 0 && ah->mtime == buf.st_mtime)
+	    continue;
+
+	  ah->mtime = buf.st_mtime;
+
+	  if (dd->flags & AH_HOSTS)
+	    {
+	      const unsigned int removed = cache_remove_uid(ah->index);
+
+	      my_syslog(LOG_INFO, _("poll: %s new or modified"), ah->fname);
+	      if (removed > 0)
+		my_syslog(LOG_INFO, _("poll: flushed %u names read from %s"), removed, ah->fname);
+
+	      read_hostsfile(ah->fname, ah->index, 0, NULL, 0);
+#ifdef HAVE_DHCP
+	      if (daemon->dhcp || daemon->doing_dhcp6)
+		{
+		  /* Propagate the consequences of loading a new dhcp-host */
+		  dhcp_update_configs(daemon->dhcp_conf);
+		  lease_update_from_configs();
+		  lease_update_file(now);
+		  lease_update_dns(1);
+		}
+#endif
+	    }
+#ifdef HAVE_DHCP
+	  else
+	    {
+	      my_syslog(LOG_INFO, _("poll: %s new or modified"), ah->fname);
+
+	      if ((dd->flags & AH_DHCP_HST) && option_read_dynfile(ah->fname, AH_DHCP_HST))
+		{
+		  /* Propagate the consequences of loading a new dhcp-host */
+		  dhcp_update_configs(daemon->dhcp_conf);
+		  lease_update_from_configs();
+		  lease_update_file(now);
+		  lease_update_dns(1);
+		}
+
+	      if (dd->flags & AH_DHCP_OPT)
+		option_read_dynfile(ah->fname, AH_DHCP_OPT);
+	    }
+#endif
+	}
+
+      closedir(dir_stream);
+
+      /* Deletion is only tracked for --hostsdir, matching both inotify_check(),
+	 above, and the documented behaviour of --dhcp-hostsdir/--dhcp-optsdir:
+	 those records persist until dnsmasq receives a SIGHUP or is restarted. */
+      if (dd->flags & AH_HOSTS)
+	for (ah = dd->files; ah; ah = ah->next)
+	  if (ah->mtime != 0 && !(ah->flags & AH_POLL_SEEN))
+	    {
+	      const unsigned int removed = cache_remove_uid(ah->index);
+
+	      my_syslog(LOG_INFO, _("poll: %s removed"), ah->fname);
+	      if (removed > 0)
+		my_syslog(LOG_INFO, _("poll: flushed %u names read from %s"), removed, ah->fname);
+
+	      ah->mtime = 0;
+	    }
+    }
 }
 
 #endif  /* INOTIFY */

@@ -201,6 +201,8 @@ struct myoption {
 #define LOPT_LEASEQUERY    389
 #define LOPT_SPLIT_RELAY   390
 #define LOPT_LOG_MALLOC    391
+#define LOPT_CONF_POLL     392
+#define LOPT_CONF_POLL_INT 393
 
 #ifdef HAVE_GETOPT_LONG
 static const struct option opts[] =  
@@ -211,6 +213,8 @@ static const struct myoption opts[] =
     { "version", 0, 0, 'v' },
     { "no-hosts", 0, 0, 'h' },
     { "no-poll", 0, 0, 'n' },
+    { "conf-poll", 0, 0, LOPT_CONF_POLL },
+    { "conf-poll-interval", 1, 0, LOPT_CONF_POLL_INT },
     { "help", 0, 0, 'w' },
     { "no-daemon", 0, 0, 'd' },
     { "log-queries", 2, 0, 'q' },
@@ -459,7 +463,9 @@ static struct {
   { 'L', OPT_LOCALMX, NULL, gettext_noop("Return MX records for local hosts."), NULL },
   { 'm', ARG_DUP, "<host_name>,<target>,<pref>", gettext_noop("Specify an MX record."), NULL },
   { 'M', ARG_DUP, "<bootp opts>", gettext_noop("Specify BOOTP options to DHCP server."), NULL },
-  { 'n', OPT_NO_POLL, NULL, gettext_noop("Do NOT poll %s file, reload only on SIGHUP."), RESOLVFILE }, 
+  { 'n', OPT_NO_POLL, NULL, gettext_noop("Do NOT poll %s file, reload only on SIGHUP."), RESOLVFILE },
+  { LOPT_CONF_POLL, OPT_CONF_POLL, NULL, gettext_noop("Poll dhcp-hostsdir, dhcp-optsdir and hostsdir for changes (eg. on NFS, where inotify doesn't work)."), NULL },
+  { LOPT_CONF_POLL_INT, ARG_ONE, "<seconds>", gettext_noop("Set polling interval for --conf-poll (defaults to 1)."), NULL },
   { 'N', OPT_NO_NEG, NULL, gettext_noop("Do NOT cache failed search results."), NULL },
   { LOPT_STALE_CACHE, ARG_ONE, "[=<max_expired>]", gettext_noop("Use expired cache data for faster reply."), NULL },
   { 'o', OPT_ORDER, NULL, gettext_noop("Use nameservers strictly in the order given in %s."), RESOLVFILE },
@@ -5349,6 +5355,13 @@ err:
 	daemon->cache_max_expiry = max_expiry;
 	break;
       }
+
+    case LOPT_CONF_POLL_INT: /* --conf-poll-interval */
+#ifdef HAVE_INOTIFY
+      if (!atoi_check(arg, &daemon->conf_poll_interval) || daemon->conf_poll_interval <= 0)
+	ret_err(gen_err);
+#endif
+      break;
 
 #ifdef HAVE_DNSSEC
     case LOPT_DNSSEC_LIMITS:

@@ -61,7 +61,8 @@ in alphabetical order.
 .B --hostsdir=<path>
 Read all the hosts files contained in the directory. New or changed files
 are read automatically and modified and deleted files have removed records
-automatically deleted.
+automatically deleted. This detection normally relies on inotify: see
+\fB--conf-poll\fP for filesystems, such as NFS, where that doesn't work.
 .TP
 .B \-E, --expand-hosts
 Add the domain to simple names (without a period) in /etc/hosts
@@ -485,6 +486,18 @@ by '/', like the \fB--server\fP syntax, eg.
 .TP
 .B \-n, --no-poll
 Don't poll /etc/resolv.conf for changes.
+.TP
+.B --conf-poll
+Poll the directories given by \fB--hostsdir\fP, \fB--dhcp-hostsdir\fP and
+\fB--dhcp-optsdir\fP for changes, in addition to the inotify-based detection
+used by default. This is intended for filesystems, such as NFS, where a
+change made by another host is not signalled to the local kernel via
+inotify, and would otherwise go unnoticed until dnsmasq is sent a SIGHUP
+or restarted. Disabled by default. See also \fB--conf-poll-interval\fP.
+.TP
+.B --conf-poll-interval=<seconds>
+Set the interval, in seconds, at which the directories are polled when
+\fB--conf-poll\fP is set. Defaults to 1 second.
 .TP
 .B --clear-on-reload
 Whenever /etc/resolv.conf is re-read or the upstream servers are set
@@ -1315,7 +1328,9 @@ the directory are read automatically, without the need to send SIGHUP.
 If a file is deleted or changed after it has been read by dnsmasq, then the
 host record it contained will remain until dnsmasq receives a SIGHUP, or 
 is restarted; ie host records are only added dynamically. The order in which the
-files in a directory are read is not defined.
+files in a directory are read is not defined. Detection of changed or new files
+normally relies on inotify: see \fB--conf-poll\fP for filesystems, such as NFS,
+where that doesn't work.
 .TP
 .B --dhcp-optsdir=<path>
 This is equivalent to \fB--dhcp-optsfile\fP, with the differences noted for \fB--dhcp-hostsdir\fP.
